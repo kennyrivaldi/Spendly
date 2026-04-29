@@ -1,0 +1,13 @@
+.env
+service_account.json
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+bot.log
+user_config.db
