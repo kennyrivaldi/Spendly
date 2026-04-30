@@ -5,23 +5,18 @@ from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 from openai import OpenAI
 
-from config import ALLOWED_USER_IDS, OPENAI_API_KEY, CATEGORIES
+from config import is_user_allowed, OPENAI_API_KEY, CATEGORIES
 from services.parser import parse_expense
 from services.sheets import append_expense
 from services.user_config import get_user_sheet
 from services.draft_store import get_draft, EDIT_STATE_AWAITING_VALUE
+from services.budget import build_budget_summary
 
 _openai_client = OpenAI(api_key=OPENAI_API_KEY)
 
 
 def _format_idr(amount: int) -> str:
     return f"Rp {amount:,.0f}".replace(",", ".")
-
-
-def _is_allowed(user_id: int) -> bool:
-    if not ALLOWED_USER_IDS:
-        return True
-    return user_id in ALLOWED_USER_IDS
 
 
 def _spending_assistant_reply(text: str) -> str:
@@ -63,7 +58,7 @@ def _spending_assistant_reply(text: str) -> str:
 async def handle_expense_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle any free-text message as a potential spending entry or chat."""
     user = update.effective_user
-    if not _is_allowed(user.id):
+    if not is_user_allowed(user.id):
         await update.message.reply_text("Sorry, you are not authorized to use this bot.")
         return
 
@@ -142,4 +137,12 @@ async def handle_expense_message(update: Update, context: ContextTypes.DEFAULT_T
         f"📝 {saved['description']}\n\n"
         f"_#{saved['row_num']} · Ketik /summary untuk lihat ringkasan_"
     )
+
+    try:
+        budget_line = build_budget_summary(user.id, sheet_id, expense_category=saved["category"])
+        if budget_line:
+            reply = reply + "\n\n" + budget_line
+    except Exception:
+        pass
+
     await update.message.reply_text(reply, parse_mode=ParseMode.MARKDOWN)

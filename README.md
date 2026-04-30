@@ -1,6 +1,6 @@
 # Telegram Spending Tracker Bot
 
-A multi-user Telegram bot that tracks spending in plain text (Indonesian/English) and logs everything to **each user's own Google Sheet** — with auto-formatted Expenses tab, summary cards, and charts.
+A multi-user Telegram bot that tracks spending in plain text (Indonesian/English) and logs everything to **each user's own Google Sheet** — with auto-formatted Expenses tab, summary cards, charts, and a monthly budget tracker.
 
 ## How it works
 
@@ -10,6 +10,7 @@ A multi-user Telegram bot that tracks spending in plain text (Indonesian/English
 4. Or user uploads a **receipt photo** — bot scans it and shows a review card with Confirm/Edit/Cancel before saving
 5. If the message isn't an expense, the bot replies as a spending assistant (budgeting tips, category questions, etc.)
 6. New rows land in **that user's own** sheet only
+7. Optionally set a **monthly budget** — every transaction reply shows remaining budget with a progress bar and alert when nearly exceeded
 
 ---
 
@@ -19,6 +20,7 @@ A multi-user Telegram bot that tracks spending in plain text (Indonesian/English
 Telegram User -> Bot -> OpenAI Parser -> User's Google Sheet
                   |
                   +-> SQLite (user_id -> spreadsheet_id mapping)
+                  +-> SQLite (user_id -> monthly budgets)
 ```
 
 ---
@@ -58,7 +60,8 @@ TELEGRAM_BOT_TOKEN=...
 OPENAI_API_KEY=sk-...
 GOOGLE_SERVICE_ACCOUNT_FILE=service_account.json
 GOOGLE_SHEET_NAME=Expenses
-ALLOWED_USER_IDS=         # leave empty for open access, or comma-separated user IDs
+ALLOWED_USER_IDS=         # comma-separated Telegram user IDs (optional)
+ENFORCE_ALLOWLIST=        # unset = enforce only when ALLOWED_USER_IDS is set; false = public bot for everyone; true = always enforce list
 ```
 
 ### 6) Run
@@ -104,6 +107,11 @@ groceries kemarin 120k
 | `/last` | Last 5 expenses |
 | `/last 10` | Last 10 expenses |
 | `/delete` | Delete most recent entry |
+| `/budget` | Show current month budget status |
+| `/budget set 2000000` | Set overall monthly budget (supports `2jt`, `500rb`, etc.) |
+| `/budget set makanan 500000` | Set per-category budget |
+| `/budget clear` | Remove all budgets |
+| `/budget clear makanan` | Remove a specific category budget |
 | `/categories` | List spending categories |
 | `/help` | Usage instructions |
 
@@ -126,6 +134,55 @@ groceries kemarin 120k
 6. Tap Confirm when ready — nothing is ever saved without your approval
 
 **Note:** Draft review expires after 10 minutes of inactivity.
+
+## Monthly Budget Tracker
+
+Set a monthly budget and every transaction confirmation will show your remaining budget automatically.
+
+### Setting a budget
+
+```
+/budget set 2000000        → Rp 2.000.000 overall monthly budget
+/budget set makanan 500000 → Rp 500.000 budget for Makanan only
+/budget                    → Show full budget status for this month
+/budget clear              → Remove all budgets
+```
+
+Shorthand amounts are supported: `2jt`, `500rb`, `1.5jt`, `200k`.
+
+### What it looks like after each transaction
+
+**Normal (< 80% used)**
+```
+──────────────
+💰 Budget April: Rp 2.000.000
+[████░░░░░░░░] 32% · Sisa Rp 1.350.000
+```
+
+**Warning (≥ 80% used)**
+```
+──────────────
+⚠️ Budget April hampir habis!
+[████████░░░░] 83% · Sisa Rp 340.000
+```
+
+**Over budget (≥ 100%)**
+```
+──────────────
+🚨 Budget April sudah terlewati!
+[████████████] 108% · Lebih Rp 160.000
+```
+
+If a per-category budget is set for the current expense's category, it is shown below the overall bar:
+```
+🏷 Budget Makanan: Sisa Rp 120.000 (60% terpakai)
+```
+
+- Budget resets automatically each month (no manual reset needed)
+- If no budget is set, nothing extra is shown — completely opt-in
+- Budgets are stored per-user in `user_config.db`
+
+---
 
 ## AI Spending Assistant
 
@@ -167,7 +224,7 @@ The dashboard updates automatically as new rows are added (uses `SUMIFS`/`COUNTI
 
 ## Data Storage
 
-- User -> sheet mapping is stored in `user_config.db` (SQLite, auto-created on first run)
+- User → sheet mapping and monthly budgets are stored in `user_config.db` (SQLite, auto-created on first run)
 - Each user's expenses live only in their own Google Sheet (the bot never co-mingles data)
 
 ---
@@ -175,7 +232,7 @@ The dashboard updates automatically as new rows are added (uses `SUMIFS`/`COUNTI
 ## Security Notes
 
 - `.env`, `service_account.json`, and `user_config.db` are gitignored
-- Set `ALLOWED_USER_IDS` to lock the bot down to specific users only
+- **Access control:** Leave `ALLOWED_USER_IDS` empty and omit `ENFORCE_ALLOWLIST` (or set `ENFORCE_ALLOWLIST=false`) to allow **any** Telegram user. Set `ALLOWED_USER_IDS` to a comma-separated list of numeric IDs to restrict who can use the bot; by default the list is enforced whenever it is non-empty. Use `ENFORCE_ALLOWLIST=true` to always enforce the list (even if you temporarily clear the env value while keeping code defaults), or `ENFORCE_ALLOWLIST=false` for a **public** bot while keeping IDs in `.env` for reference only.
 - The service account only has access to sheets users explicitly share with it
 
 ---

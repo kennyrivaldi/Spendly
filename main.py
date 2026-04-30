@@ -20,6 +20,8 @@ from handlers.commands import (
     cmd_categories,
     cmd_sheet,
     cmd_mysheet,
+    cmd_budget,
+    cmd_sync,
 )
 from handlers.messages import handle_expense_message
 from handlers.receipt import handle_photo, handle_draft_callback
@@ -50,6 +52,8 @@ def main() -> None:
     app.add_handler(CommandHandler("last", cmd_last))
     app.add_handler(CommandHandler("delete", cmd_delete))
     app.add_handler(CommandHandler("categories", cmd_categories))
+    app.add_handler(CommandHandler("budget", cmd_budget))
+    app.add_handler(CommandHandler("sync", cmd_sync))
 
     # Receipt photo handler
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))

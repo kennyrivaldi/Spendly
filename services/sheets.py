@@ -171,6 +171,42 @@ def delete_last_expense(spreadsheet_id: str) -> Optional[dict]:
     }
 
 
+def get_daily_summary(
+    spreadsheet_id: str,
+    target_date: Optional[date] = None,
+) -> dict:
+    """Return spending summary for a specific day (defaults to today)."""
+    if target_date is None:
+        target_date = date.today()
+    date_str = target_date.strftime("%Y-%m-%d")
+    date_label = target_date.strftime("%A, %d %B %Y")
+
+    worksheet = _get_worksheet(spreadsheet_id)
+    data_rows = _get_data_rows(worksheet)
+
+    total = 0
+    count = 0
+    by_category: Dict[str, int] = defaultdict(int)
+
+    for row in data_rows:
+        row_date = str(row[1]) if len(row) > 1 else ""
+        if row_date != date_str:
+            continue
+        amount = _to_int(row[4]) if len(row) > 4 else 0
+        category = str(row[3]) if len(row) > 3 else "Lainnya"
+        total += amount
+        by_category[category] += amount
+        count += 1
+
+    return {
+        "total": total,
+        "by_category": dict(by_category),
+        "count": count,
+        "date_label": date_label,
+        "date_str": date_str,
+    }
+
+
 def get_monthly_summary(
     spreadsheet_id: str,
     year: Optional[int] = None,
@@ -222,6 +258,40 @@ def apply_advanced_template(spreadsheet_id: str) -> None:
     expenses_ws = _ensure_expenses_tab(spreadsheet)
     _format_expenses_tab(spreadsheet, expenses_ws)
     _ensure_dashboard_tab(spreadsheet, expenses_ws)
+
+
+def update_category_dropdown(spreadsheet_id: str) -> None:
+    """
+    Update only the category dropdown on the Expenses tab to reflect current CATEGORIES.
+    Safe to call without touching any data or the Dashboard tab.
+    """
+    spreadsheet = _get_spreadsheet(spreadsheet_id)
+    expenses_ws = _ensure_expenses_tab(spreadsheet)
+    sheet_id = expenses_ws.id
+
+    spreadsheet.batch_update({
+        "requests": [
+            {
+                "setDataValidation": {
+                    "range": {
+                        "sheetId": sheet_id,
+                        "startRowIndex": 1,
+                        "endRowIndex": 1000,
+                        "startColumnIndex": 3,
+                        "endColumnIndex": 4,
+                    },
+                    "rule": {
+                        "condition": {
+                            "type": "ONE_OF_LIST",
+                            "values": [{"userEnteredValue": c} for c in CATEGORIES],
+                        },
+                        "showCustomUi": True,
+                        "strict": False,
+                    },
+                }
+            }
+        ]
+    })
 
 
 def _ensure_expenses_tab(spreadsheet: gspread.Spreadsheet) -> gspread.Worksheet:
@@ -353,12 +423,16 @@ def _ensure_dashboard_tab(spreadsheet: gspread.Spreadsheet, expenses_ws: gspread
     except gspread.WorksheetNotFound:
         pass
 
-    dash = spreadsheet.add_worksheet(title=DASHBOARD_TAB_NAME, rows=60, cols=10)
+    dash = spreadsheet.add_worksheet(title=DASHBOARD_TAB_NAME, rows=100, cols=10)
 
     expenses_sheet_name = GOOGLE_SHEET_NAME
     now = datetime.now()
     month_start = f"DATE({now.year},{now.month},1)"
     next_month_start = f"EDATE({month_start},1)"
+
+    # Always-current formulas used in the new dynamic sections
+    dyn_month_start = "DATE(YEAR(TODAY()),MONTH(TODAY()),1)"
+    dyn_next_month = f"EDATE({dyn_month_start},1)"
 
     total_formula = (
         f"=SUMIFS('{expenses_sheet_name}'!E:E,"
@@ -392,11 +466,62 @@ def _ensure_dashboard_tab(spreadsheet: gspread.Spreadsheet, expenses_ws: gspread
         )
         layout.append([cat, cat_formula, "", "", ""])
 
+    N = len(CATEGORIES)
+
+    # ── Budget Tracker section ──────────────────────────────────────────────
+    layout.append(["", "", "", "", ""])
+    layout.append(["Budget Tracker (This Month)", "", "", "", ""])
+    layout.append(["Category", "Budget", "Spent", "Remaining", "% Used"])
+
+    # Overall row — budget column (B) defaults to 0, updated by update_budget_on_dashboard
+    overall_spent = (
+        f"=SUMIFS('{expenses_sheet_name}'!E:E,"
+        f"'{expenses_sheet_name}'!B:B,\">=\"&{dyn_month_start},"
+        f"'{expenses_sheet_name}'!B:B,\"<\"&{dyn_next_month})"
+    )
+    r = len(layout) + 1
+    layout.append(["Overall", 0, overall_spent, f"=IFERROR(B{r}-C{r},0)", f"=IFERROR(C{r}/B{r},0)"])
+
+    # Per-category budget rows
+    for cat in CATEGORIES:
+        cat_spent = (
+            f"=SUMIFS('{expenses_sheet_name}'!E:E,"
+            f"'{expenses_sheet_name}'!D:D,\"{cat}\","
+            f"'{expenses_sheet_name}'!B:B,\">=\"&{dyn_month_start},"
+            f"'{expenses_sheet_name}'!B:B,\"<\"&{dyn_next_month})"
+        )
+        r = len(layout) + 1
+        layout.append([cat, 0, cat_spent, f"=IFERROR(B{r}-C{r},0)", f"=IFERROR(C{r}/B{r},0)"])
+
+    # ── Top 5 Expenses section ──────────────────────────────────────────────
+    layout.append(["", "", "", "", ""])
+    layout.append(["Top 5 Pengeluaran Bulan Ini", "", "", "", ""])
+    top5_formula = (
+        f"=IFERROR(QUERY('{expenses_sheet_name}'!A:H,"
+        + '"SELECT B,F,D,E WHERE B >= date \'"'
+        + '&TEXT(DATE(YEAR(TODAY()),MONTH(TODAY()),1),"yyyy-mm-dd")'
+        + '&"\' ORDER BY E DESC LIMIT 5",1),"Belum ada data")'
+    )
+    layout.append([top5_formula, "", "", "", ""])
+    for _ in range(5):
+        layout.append(["", "", "", "", ""])
+
+    # ── Daily Spending section ──────────────────────────────────────────────
+    layout.append(["", "", "", "", ""])
+    layout.append(["Pengeluaran Harian Bulan Ini", "", "", "", ""])
+    daily_formula = (
+        f"=IFERROR(QUERY('{expenses_sheet_name}'!A:H,"
+        + '"SELECT B,SUM(E) WHERE B >= date \'"'
+        + '&TEXT(DATE(YEAR(TODAY()),MONTH(TODAY()),1),"yyyy-mm-dd")'
+        + '&"\' GROUP BY B ORDER BY B LABEL SUM(E) \'Total\'",1),"Belum ada data")'
+    )
+    layout.append([daily_formula, "", "", "", ""])
+
     end_row = len(layout)
     dash.update(values=layout, range_name=f"A1:E{end_row}", value_input_option="USER_ENTERED")
 
-    _format_dashboard_tab(spreadsheet, dash, category_count=len(CATEGORIES))
-    _add_dashboard_charts(spreadsheet, dash, expenses_ws, category_count=len(CATEGORIES))
+    _format_dashboard_tab(spreadsheet, dash, category_count=N)
+    _add_dashboard_charts(spreadsheet, dash, expenses_ws, category_count=N)
 
 
 def _format_dashboard_tab(spreadsheet: gspread.Spreadsheet, dash: gspread.Worksheet, category_count: int) -> None:
@@ -520,9 +645,9 @@ def _format_dashboard_tab(spreadsheet: gspread.Spreadsheet, dash: gspread.Worksh
         # Column widths
         _column_width(sheet_id, 0, 1, 200),
         _column_width(sheet_id, 1, 2, 160),
-        _column_width(sheet_id, 2, 3, 60),
-        _column_width(sheet_id, 3, 4, 200),
-        _column_width(sheet_id, 4, 5, 200),
+        _column_width(sheet_id, 2, 3, 160),
+        _column_width(sheet_id, 3, 4, 160),
+        _column_width(sheet_id, 4, 5, 120),
         # Row height for title
         {
             "updateDimensionProperties": {
@@ -533,7 +658,130 @@ def _format_dashboard_tab(spreadsheet: gspread.Spreadsheet, dash: gspread.Worksh
         },
     ]
 
+    # ── New section formatting ─────────────────────────────────────────────────
+    # Row index offsets for the three new sections (all 0-indexed)
+    bgt_header_idx = 10 + category_count   # "Budget Tracker" section title
+    bgt_col_hdr_idx = 11 + category_count  # column headers row
+    bgt_data_start = 12 + category_count   # first data row (Overall)
+    bgt_data_end = 13 + 2 * category_count # exclusive end of budget data rows
+    top5_header_idx = 14 + 2 * category_count
+    daily_header_idx = 22 + 2 * category_count
+
+    _section_header_style = {
+        "textFormat": {"bold": True, "fontSize": 12},
+        "backgroundColor": {"red": 0.93, "green": 0.95, "blue": 0.98},
+    }
+
+    requests += [
+        # ── Budget Tracker section title (merged, light-blue) ─────────────────
+        {
+            "mergeCells": {
+                "range": {"sheetId": sheet_id, "startRowIndex": bgt_header_idx, "endRowIndex": bgt_header_idx + 1, "startColumnIndex": 0, "endColumnIndex": 5},
+                "mergeType": "MERGE_ALL",
+            }
+        },
+        {
+            "repeatCell": {
+                "range": {"sheetId": sheet_id, "startRowIndex": bgt_header_idx, "endRowIndex": bgt_header_idx + 1, "startColumnIndex": 0, "endColumnIndex": 5},
+                "cell": {"userEnteredFormat": _section_header_style},
+                "fields": "userEnteredFormat(textFormat,backgroundColor)",
+            }
+        },
+        # ── Budget column headers (dark-blue row) ─────────────────────────────
+        {
+            "repeatCell": {
+                "range": {"sheetId": sheet_id, "startRowIndex": bgt_col_hdr_idx, "endRowIndex": bgt_col_hdr_idx + 1, "startColumnIndex": 0, "endColumnIndex": 5},
+                "cell": {
+                    "userEnteredFormat": {
+                        "backgroundColor": {"red": 0.20, "green": 0.29, "blue": 0.37},
+                        "textFormat": {
+                            "foregroundColor": {"red": 1.0, "green": 1.0, "blue": 1.0},
+                            "bold": True,
+                        },
+                        "horizontalAlignment": "CENTER",
+                    }
+                },
+                "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)",
+            }
+        },
+        # ── Budget data: currency format on Budget/Spent/Remaining (cols B-D) ─
+        {
+            "repeatCell": {
+                "range": {"sheetId": sheet_id, "startRowIndex": bgt_data_start, "endRowIndex": bgt_data_end, "startColumnIndex": 1, "endColumnIndex": 4},
+                "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "\"Rp \"#,##0"}}},
+                "fields": "userEnteredFormat.numberFormat",
+            }
+        },
+        # ── Budget data: percentage format on % Used (col E) ─────────────────
+        {
+            "repeatCell": {
+                "range": {"sheetId": sheet_id, "startRowIndex": bgt_data_start, "endRowIndex": bgt_data_end, "startColumnIndex": 4, "endColumnIndex": 5},
+                "cell": {"userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": "0.0%"}}},
+                "fields": "userEnteredFormat.numberFormat",
+            }
+        },
+        # ── Top 5 Expenses section title ──────────────────────────────────────
+        {
+            "mergeCells": {
+                "range": {"sheetId": sheet_id, "startRowIndex": top5_header_idx, "endRowIndex": top5_header_idx + 1, "startColumnIndex": 0, "endColumnIndex": 5},
+                "mergeType": "MERGE_ALL",
+            }
+        },
+        {
+            "repeatCell": {
+                "range": {"sheetId": sheet_id, "startRowIndex": top5_header_idx, "endRowIndex": top5_header_idx + 1, "startColumnIndex": 0, "endColumnIndex": 5},
+                "cell": {"userEnteredFormat": _section_header_style},
+                "fields": "userEnteredFormat(textFormat,backgroundColor)",
+            }
+        },
+        # ── Daily Spending section title ───────────────────────────────────────
+        {
+            "mergeCells": {
+                "range": {"sheetId": sheet_id, "startRowIndex": daily_header_idx, "endRowIndex": daily_header_idx + 1, "startColumnIndex": 0, "endColumnIndex": 5},
+                "mergeType": "MERGE_ALL",
+            }
+        },
+        {
+            "repeatCell": {
+                "range": {"sheetId": sheet_id, "startRowIndex": daily_header_idx, "endRowIndex": daily_header_idx + 1, "startColumnIndex": 0, "endColumnIndex": 5},
+                "cell": {"userEnteredFormat": _section_header_style},
+                "fields": "userEnteredFormat(textFormat,backgroundColor)",
+            }
+        },
+    ]
+
     spreadsheet.batch_update({"requests": requests})
+
+
+def update_budget_on_dashboard(spreadsheet_id: str, budgets: dict) -> None:
+    """Write budget amounts into the Budget Tracker section of the Dashboard tab.
+
+    budgets: mapping of category name (or "__overall__" for the overall budget)
+             to integer IDR amount.  Missing keys default to 0.
+    Row layout (1-indexed, N = len(CATEGORIES)):
+        Overall  → row 13 + N
+        cat[i]   → row 14 + N + i
+    """
+    N = len(CATEGORIES)
+    overall_row = 13 + N
+    cat_start_row = 14 + N
+
+    spreadsheet = _get_spreadsheet(spreadsheet_id)
+    try:
+        dash = spreadsheet.worksheet(DASHBOARD_TAB_NAME)
+    except gspread.WorksheetNotFound:
+        return
+
+    cell_updates = [
+        {"range": f"B{overall_row}", "values": [[budgets.get("__overall__", 0)]]},
+    ]
+    for i, cat in enumerate(CATEGORIES):
+        cell_updates.append({
+            "range": f"B{cat_start_row + i}",
+            "values": [[budgets.get(cat, 0)]],
+        })
+
+    dash.batch_update(cell_updates, value_input_option="USER_ENTERED")
 
 
 def _add_dashboard_charts(

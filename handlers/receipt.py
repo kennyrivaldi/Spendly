@@ -7,7 +7,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 
-from config import ALLOWED_USER_IDS, CATEGORIES
+from config import is_user_allowed, CATEGORIES
 from services.receipt_parser import parse_receipt_image
 from services.draft_store import (
     save_draft,
@@ -20,6 +20,7 @@ from services.draft_store import (
 )
 from services.sheets import append_expense
 from services.user_config import get_user_sheet
+from services.budget import build_budget_summary
 
 # Callback data constants
 CB_CONFIRM = "draft:confirm"
@@ -37,12 +38,6 @@ EDITABLE_FIELDS = {
 
 def _format_idr(amount: int) -> str:
     return f"Rp {amount:,.0f}".replace(",", ".")
-
-
-def _is_allowed(user_id: int) -> bool:
-    if not ALLOWED_USER_IDS:
-        return True
-    return user_id in ALLOWED_USER_IDS
 
 
 def _review_keyboard() -> InlineKeyboardMarkup:
@@ -98,7 +93,7 @@ def _build_review_text(draft: dict) -> str:
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle incoming receipt photo."""
     user = update.effective_user
-    if not _is_allowed(user.id):
+    if not is_user_allowed(user.id):
         return
 
     sheet_id = get_user_sheet(user.id)
@@ -199,15 +194,23 @@ async def handle_draft_callback(update: Update, context: ContextTypes.DEFAULT_TY
         clear_draft(user_id)
         date_str = saved["date"]
         day_str = saved["day"]
-        await query.edit_message_text(
+        confirm_text = (
             f"Tercatat! ✅\n\n"
             f"📅 *{date_str}* ({day_str})\n"
             f"🏷 {saved['category']}\n"
             f"💰 *{_format_idr(saved['amount'])}*\n"
             f"📝 {saved['description']}\n\n"
-            f"_#{saved['row_num']} · Ketik /summary untuk lihat ringkasan_",
-            parse_mode=ParseMode.MARKDOWN,
+            f"_#{saved['row_num']} · Ketik /summary untuk lihat ringkasan_"
         )
+
+        try:
+            budget_line = build_budget_summary(user_id, sheet_id, expense_category=saved["category"])
+            if budget_line:
+                confirm_text = confirm_text + "\n\n" + budget_line
+        except Exception:
+            pass
+
+        await query.edit_message_text(confirm_text, parse_mode=ParseMode.MARKDOWN)
 
     # ── Cancel ───────────────────────────────────────────────
     elif data == CB_CANCEL:
