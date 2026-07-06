@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import gspread
 from google.oauth2.service_account import Credentials
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from collections import defaultdict
 from typing import Optional, List, Dict
 from gspread.exceptions import APIError, SpreadsheetNotFound
@@ -204,6 +204,110 @@ def get_daily_summary(
         "count": count,
         "date_label": date_label,
         "date_str": date_str,
+    }
+
+
+def list_expenses(
+    spreadsheet_id: str,
+    category: Optional[str] = None,
+    keyword: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    limit: int = 20,
+) -> dict:
+    """Return individual expense entries matching filters (newest first)."""
+    try:
+        limit = max(1, min(int(limit), 50))
+    except (TypeError, ValueError):
+        limit = 20
+
+    cat_lower = category.strip().lower() if category else None
+    kw_lower = keyword.strip().lower() if keyword else None
+
+    worksheet = _get_worksheet(spreadsheet_id)
+    data_rows = _get_data_rows(worksheet)
+
+    matches = []
+    total = 0
+    for row in data_rows:
+        row_date_str = str(row[1]) if len(row) > 1 else ""
+        try:
+            row_date = date.fromisoformat(row_date_str)
+        except ValueError:
+            continue
+
+        if start_date and row_date < start_date:
+            continue
+        if end_date and row_date > end_date:
+            continue
+
+        row_cat = str(row[3]) if len(row) > 3 else ""
+        if cat_lower and row_cat.strip().lower() != cat_lower:
+            continue
+
+        row_desc = str(row[5]) if len(row) > 5 else ""
+        row_raw = str(row[6]) if len(row) > 6 else ""
+        if kw_lower and kw_lower not in row_desc.lower() and kw_lower not in row_raw.lower():
+            continue
+
+        amount = _to_int(row[4]) if len(row) > 4 else 0
+        matches.append({
+            "row_num": row[0],
+            "date": row_date_str,
+            "category": row_cat,
+            "amount": amount,
+            "description": row_desc,
+        })
+        total += amount
+
+    matches.reverse()  # newest first
+    truncated = len(matches) > limit
+    return {
+        "matches": matches[:limit],
+        "count": len(matches),
+        "total": total,
+        "truncated": truncated,
+    }
+
+
+def get_weekly_summary(
+    spreadsheet_id: str,
+    end_date: Optional[date] = None,
+    days: int = 7,
+) -> dict:
+    """Return spending summary for the last `days` days (default 7), inclusive of end_date."""
+    if end_date is None:
+        end_date = date.today()
+    start_date = end_date - timedelta(days=days - 1)
+
+    worksheet = _get_worksheet(spreadsheet_id)
+    data_rows = _get_data_rows(worksheet)
+
+    total = 0
+    count = 0
+    by_category: Dict[str, int] = defaultdict(int)
+
+    for row in data_rows:
+        row_date_str = str(row[1]) if len(row) > 1 else ""
+        try:
+            row_date = date.fromisoformat(row_date_str)
+        except ValueError:
+            continue
+        if not (start_date <= row_date <= end_date):
+            continue
+        amount = _to_int(row[4]) if len(row) > 4 else 0
+        category = str(row[3]) if len(row) > 3 else "Lainnya"
+        total += amount
+        by_category[category] += amount
+        count += 1
+
+    return {
+        "total": total,
+        "by_category": dict(by_category),
+        "count": count,
+        "start_date": start_date.strftime("%Y-%m-%d"),
+        "end_date": end_date.strftime("%Y-%m-%d"),
+        "days": days,
     }
 
 
